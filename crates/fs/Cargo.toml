@@ -1,0 +1,12 @@
+[package]
+name = "mydlm-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mydlm-core = { path = "../core" }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,18 @@
+[package]
+name = "mydlm-driverlink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mydlm-core = { path = "../core" }
+mydlm-netmon = { path = "../netmon" }
+mydlm-classify = { path = "../classify" }
+mydlm-bridge = { path = "../bridge" }
+mydlm-host = { path = "../host" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,150 @@
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+use crate::{Engine, EngineError};
+
+pub const DEFAULT_PIPE: &str = r"\\.\pipe\mydlm-engine";
+
+/// Serve line-delimited JSON on a named pipe (Windows). One request per line,
+/// one response per line; `subscribe` streams engine events.
+#[cfg(windows)]
+pub async fn serve(engine: Engine, pipe_name: &str) -> Result<(), EngineError> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let mut server = ServerOptions::new().first_pipe_instance(true).create(pipe_name)?;
+    loop {
+        server.connect().await?;
+        let connected = server;
+        server = ServerOptions::new().create(pipe_name)?;
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let _ = handle_conn(connected, engine).await;
+        });
+    }
+}
+
+async fn write_value<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> Result<(), EngineError> {
+    let mut line = serde_json::to_string(v)?;
+    line.push('\n');
+    w.write_all(line.as_bytes()).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+fn err_value(e: &EngineError) -> Value {
+    json!({ "ok": false, "error": e.to_string() })
+}
+
+async fn handle_conn<S>(stream: S, engine: Engine) -> Result<(), EngineError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut lines = BufReader::new(reader).lines();
+    while let Some(line) = lines.next_line().await? {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                write_value(&mut writer, &json!({ "ok": false, "error": format!("bad json: {e}") })).await?;
+                continue;
+            }
+        };
+        let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
+        match op {
+            "ping" => {
+                write_value(&mut writer, &json!({ "ok": true, "pong": true })).await?;
+            }
+            "list" => match engine.list() {
+                Ok(jobs) => write_value(&mut writer, &json!({ "ok": true, "jobs": jobs })).await?,
+                Err(e) => write_value(&mut writer, &err_value(&e)).await?,
+            },
+            "enqueue" => {
+                let url = req.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let destination = req
+                    .get("destination")
+                    .and_then(|v| v.as_str())
+                    .map(std::path::PathBuf::from);
+                let mut headers = std::collections::HashMap::new();
+                if let Some(obj) = req.get("headers").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() {
+                            headers.insert(k.clone(), s.to_string());
+                        }
+                    }
+                }
+                match engine.enqueue(url, destination, headers) {
+                    Ok(id) => write_value(&mut writer, &json!({ "ok": true, "id": id })).await?,
+                    Err(e) => write_value(&mut writer, &err_value(&e)).await?,
+                }
+            }
+            "pause" | "resume" | "cancel" => {
+                let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let res = match op {
+                    "pause" => engine.pause(id).await,
+                    "cancel" => engine.cancel(id).await,
+                    _ => engine.resume(id),
+                };
+                match res {
+                    Ok(()) => write_value(&mut writer, &json!({ "ok": true })).await?,
+                    Err(e) => write_value(&mut writer, &err_value(&e)).await?,
+                }
+            }
+            "configure" => {
+                let segments = req.get("segments").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let speed = match req.get("speed_limit_bps") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(v) => match v.as_u64() {
+                        Some(b) => Some(Some(b)),
+                        None => {
+                            write_value(
+                                &mut writer,
+                                &json!({ "ok": false, "error": "speed_limit_bps must be a number or null" }),
+                            )
+                            .await?;
+                            continue;
+                        }
+                    },
+                };
+                match engine.configure(segments, speed) {
+                    Ok(live) => {
+                        write_value(
+                            &mut writer,
+                            &json!({
+                                "ok": true,
+                                "segments": live.segments,
+                                "speed_limit_bps": live.speed_limit_bps,
+                            }),
+                        )
+                        .await?
+                    }
+                    Err(e) => write_value(&mut writer, &err_value(&e)).await?,
+                }
+            }
+            "subscribe" => {
+                write_value(&mut writer, &json!({ "ok": true, "subscribed": true })).await?;
+                let mut rx = engine.subscribe();
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let v = serde_json::to_value(&ev)?;
+                            if write_value(&mut writer, &v).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+            other => {
+                write_value(&mut writer, &json!({ "ok": false, "error": format!("unknown op: {other}") })).await?;
+            }
+        }
+    }
+    Ok(())
+}

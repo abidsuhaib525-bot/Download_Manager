@@ -1,0 +1,21 @@
+[package]
+name = "mydlm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mydlm-app"
+path = "src/main.rs"
+
+[dependencies]
+mydlm-core = { path = "../core" }
+mydlm-host = { path = "../host" }
+mydlm-classify = { path = "../classify" }
+serde.workspace = true
+serde_json.workspace = true
+egui = "0.38.1"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,25 @@
+[package]
+name = "mydlm-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mydlm_setup"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mydlm-setup"
+path = "src/main.rs"
+
+[dependencies]
+mydlm-host = { path = "../host" }
+mydlm-bridge = { path = "../bridge" }
+mydlm-bridge-ie = { path = "../bridge-ie" }
+mydlm-shellext = { path = "../shellext" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

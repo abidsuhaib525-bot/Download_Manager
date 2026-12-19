@@ -1,0 +1,64 @@
+{
+  "manifest_version": 2,
+  "name": "MyDLM Download Manager",
+  "version": "0.2.0",
+  "description": "Take over browser downloads with MyDLM: YouTube button with quality menu, media link sniffer, page grabber, native host bridge.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mydlm@mydlm.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "contextMenus",
+    "storage",
+    "cookies",
+    "activeTab",
+    "downloads",
+    "webRequest",
+    "tabs",
+    "https://*.youtube.com/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": [
+      "shared/links.js",
+      "shared/quality.js",
+      "background.js"
+    ],
+    "persistent": false
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.youtube.com/*"
+      ],
+      "js": [
+        "shared/quality.js",
+        "shared/links.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "shared/links.js",
+        "takeover.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    "page-bridge.js"
+  ],
+  "browser_action": {
+    "default_title": "MyDLM Download Manager",
+    "default_popup": "popup.html"
+  }
+}

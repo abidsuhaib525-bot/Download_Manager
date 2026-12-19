@@ -1,0 +1,32 @@
+// MyDLM COM automation type library (Phase 9).
+// Clean-room identifiers: MyDlmLib / MyDLM.Automation / IMyDlmAutomation.
+// Build: powershell -File build-tlb.ps1 (MIDL -> mydlm_com.tlb).
+
+[uuid(6D2B7C52-9A5E-4E0B-8D3F-5C1A2B3D4E72), version(1.0), helpstring("MyDLM Automation Library")]
+library MyDlmLib
+{
+    importlib("stdole2.tlb");
+
+    [uuid(6D2B7C53-9A5E-4E0B-8D3F-5C1A2B3D4E73), helpstring("MyDLM Automation dispatch interface")]
+    dispinterface IMyDlmAutomation
+    {
+    properties:
+    methods:
+        [id(1), helpstring("Check engine availability.")]
+        VARIANT_BOOL Ping(void);
+        [id(2), helpstring("Enqueue one download.")]
+        BSTR AddDownload(
+            [in] BSTR url,
+            [in, optional] VARIANT destination,
+            [in, optional] VARIANT referer,
+            [in, optional] VARIANT cookie);
+        [id(3), helpstring("Automation version.")]
+        BSTR GetVersion(void);
+    };
+
+    [uuid(6D2B7C51-9A5E-4E0B-8D3F-5C1A2B3D4E71), helpstring("MyDLM Automation Object")]
+    coclass MyDlmAutomation
+    {
+        [default] dispinterface IMyDlmAutomation;
+    };
+};

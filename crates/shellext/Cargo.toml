@@ -1,0 +1,24 @@
+[package]
+name = "mydlm-shellext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mydlm_shellext"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+mydlm-core = { path = "../core" }
+mydlm-com = { path = "../com" }
+mydlm-host = { path = "../host" }
+mydlm-bridge = { path = "../bridge" }
+mydlm-grabber = { path = "../grabber" }
+mydlm-classify = { path = "../classify" }
+
+[dev-dependencies]
+mydlm-engine = { path = "../engine" }
+serde_json.workspace = true
+tempfile = "3"
+tokio.workspace = true

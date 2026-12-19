@@ -1,0 +1,19 @@
+[package]
+name = "mydlm-com"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mydlm-core = { path = "../core" }
+mydlm-host = { path = "../host" }
+mydlm-bridge = { path = "../bridge" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mydlm-engine = { path = "../engine" }
+serde_json.workspace = true
+tempfile = "3"
+tokio.workspace = true

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyDLM</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo">M</span>
+    <div>
+      <div class="title">MyDLM</div>
+      <div class="sub">Download Manager</div>
+    </div>
+  </div>
+  <span id="host" class="pill checking">checking</span>
+</header>
+
+<section class="row">
+  <label class="toggle">
+    <input type="checkbox" id="takeover" checked>
+    <span class="track"></span>
+    <span>Take over browser downloads</span>
+  </label>
+</section>
+
+<section class="bar">
+  <span id="count" class="count">0 media found</span>
+  <button id="grab" class="ghost" type="button">Grab page links</button>
+</section>
+
+<main id="list" class="list">
+  <div class="empty" id="empty">No media detected on this page yet.<br>Play a video or right-click a link and pick MyDLM.</div>
+</main>
+
+<footer>
+  <span id="note" class="note"></span>
+</footer>
+<script src="popup.js"></script>
+</body>
+</html>

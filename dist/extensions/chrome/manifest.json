@@ -1,0 +1,64 @@
+{
+  "manifest_version": 3,
+  "name": "MyDLM Download Manager",
+  "version": "0.2.0",
+  "description": "Take over browser downloads with MyDLM: YouTube button with quality menu, media link sniffer, page grabber, native host bridge.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsMt58W1j4EEwRavLXqkjcqWwctJ6vaWCnESo6dLGnYz/KSXMn8es9A/rsqvmdg1PTzkHG+/g+mHowawBuBFIO5C3ymzTikz6zgk6C144KuuDu3XA1TJWNi1CW9+K/n3mTEJPwQSNNRNIhLTkBqyHOopxQlGYTXpTX0VBssldw3lZAtD9gKQDoJZd9bGXwpBV0A8UIh/HVcp8J1mEr4lmrsSTikN8aLc6+WkMeZ1jsTPmxWvlgPnU44MZfBUE7Tn0g2lXvL5djHlu7QrD3F2KLPUjRe6cQ1TTQxD0CGUJmvM7cnjVlyzL3qdzi05ANoeDcFLwMlJ474aRie414CwZZQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "contextMenus",
+    "storage",
+    "cookies",
+    "activeTab",
+    "downloads",
+    "webRequest",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.youtube.com/*"
+      ],
+      "js": [
+        "shared/quality.js",
+        "shared/links.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "shared/links.js",
+        "takeover.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "page-bridge.js",
+        "popup.html"
+      ],
+      "matches": [
+        "https://*.youtube.com/*",
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ],
+  "action": {
+    "default_title": "MyDLM Download Manager",
+    "default_popup": "popup.html"
+  }
+}

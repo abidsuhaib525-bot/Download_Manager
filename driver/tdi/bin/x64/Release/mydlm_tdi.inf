@@ -1,0 +1,40 @@
+; MyDLM legacy TDI filter driver INF (test-sign only, VM-first)
+[Version]
+Signature="$Windows NT$"
+Class=System
+ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderName%
+CatalogFile=mydlm_tdi.cat
+DriverVer=12/19/2026,1.0.0.0
+
+[Manufacturer]
+%ProviderName%=MyDLM,NTamd64
+
+[MyDLM.NTamd64]
+%DeviceDesc%=MyDLM_Install, mydlm_tdi
+
+[MyDLM_Install]
+CopyFiles=MyDLM_CopyFiles
+AddReg=MyDLM_Registry
+
+[MyDLM_CopyFiles]
+mydlm_tdi.sys
+
+[MyDLM_Registry]
+HKR,,Start,%REG_DWORD%,3
+HKR,,Type,%REG_DWORD%,1
+HKR,,ErrorControl,%REG_DWORD%,1
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+mydlm_tdi.sys = 1,,
+
+[DestinationDirs]
+MyDLM_CopyFiles=12
+
+[Strings]
+DiskName="MyDLM Driver Disk"
+ProviderName="MyDLM"
+DeviceDesc="MyDLM Legacy TDI Flow Filter"

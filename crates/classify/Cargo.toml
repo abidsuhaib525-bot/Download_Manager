@@ -1,0 +1,14 @@
+[package]
+name = "mydlm-classify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mydlm-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

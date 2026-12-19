@@ -1,0 +1,29 @@
+[package]
+name = "mydlm-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mydlm_bridge"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "mydlm-protocol"
+path = "src/bin/mydlm-protocol.rs"
+
+[dependencies]
+mydlm-core = { path = "../core" }
+mydlm-host = { path = "../host" }
+mydlm-netmon = { path = "../netmon" }
+mydlm-classify = { path = "../classify" }
+mydlm-grabber = { path = "../grabber" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mydlm-engine = { path = "../engine" }
+tempfile = "3"
+tokio.workspace = true

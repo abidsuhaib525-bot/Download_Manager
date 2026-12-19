@@ -1,0 +1,12 @@
+[package]
+name = "mydlm-mux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mydlm-media = { path = "../media" }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
