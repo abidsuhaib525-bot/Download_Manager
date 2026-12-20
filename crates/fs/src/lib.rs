@@ -1,13 +1,17 @@
 //! mydlm-fs: Temp/storage handling and filesystem access helpers.
 //!
 //! Windows paths: reserved-name and character sanitisation, unique destinations,
-//! free-space checks via GetDiskFreeSpaceExW, atomic replace moves, and a
+//! free-space checks via native platform APIs, atomic replace moves, and a
 //! Storage root that owns the temp and final-file layout.
 
 use std::ffi::OsStr;
 use std::io;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static UNIQUE_FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {
@@ -71,21 +75,39 @@ fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// "file.mp4" -> "file (1).mp4", "file (2).mp4", ... bounded search.
+fn path_entry_exists(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+/// "file.mp4" -> "file (1).mp4", "file (2).mp4", ... with a unique fallback after exhaustion.
 pub fn unique_path(dir: &Path, filename: &str) -> PathBuf {
     let safe = sanitize_filename(filename);
     let candidate = dir.join(&safe);
-    if !candidate.exists() {
+    if !path_entry_exists(&candidate) {
         return candidate;
     }
     let (stem, ext) = split_ext(&safe);
     for n in 1..=9999u32 {
         let next = dir.join(format!("{stem} ({n}){ext}"));
-        if !next.exists() {
+        if !path_entry_exists(&next) {
             return next;
         }
     }
-    dir.join(format!("{stem} (overflow){ext}"))
+    let mut fallback = None;
+    for _ in 0..1024 {
+        let sequence = UNIQUE_FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{stem} ({}-{sequence}){ext}", std::process::id());
+        let candidate = dir.join(name);
+        if !path_entry_exists(&candidate) {
+            return candidate;
+        }
+        fallback = Some(candidate);
+    }
+    fallback.expect("fallback search always tries at least once")
 }
 
 /// Sidecar part file used while a download is incomplete.
@@ -111,30 +133,88 @@ pub fn resolve_destination(dir: &Path, requested_name: &str, overwrite: bool) ->
 /// rename over an existing destination via a temp swap, falling back to copy+delete
 /// across volumes. Returns the final path.
 pub fn atomic_move(src: &Path, dest: &Path) -> Result<(), FsError> {
-    if let Some(parent) = dest.parent() {
+    if dest.is_dir() {
+        return Err(FsError::InvalidDestination(format!(
+            "destination is a directory: {}",
+            dest.display()
+        )));
+    }
+    if let Some(parent) = dest.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     match std::fs::rename(src, dest) {
         Ok(()) => Ok(()),
         Err(_) => {
             // Cross-volume or existing destination: copy to a sibling temp then swap.
-            let tmp = part_path(dest);
-            std::fs::copy(src, &tmp)?;
-            let meta = std::fs::metadata(&tmp)?;
-            if meta.len() != std::fs::metadata(src).map(|m| m.len()).unwrap_or(meta.len()) {
+            // Create the temp exclusively so a planted symlink cannot redirect the copy.
+            let tmp_base = part_path(dest);
+            let tmp = if path_entry_exists(&tmp_base) {
+                let parent = tmp_base.parent().unwrap_or_else(|| Path::new("."));
+                let name = tmp_base.file_name().unwrap_or_else(|| OsStr::new("download.part"));
+                unique_path(parent, &name.to_string_lossy())
+            } else {
+                tmp_base
+            };
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            let copied = (|| -> io::Result<u64> {
+                let mut input = std::fs::File::open(src)?;
+                let bytes = io::copy(&mut input, &mut output)?;
+                output.flush()?;
+                output.sync_all()?;
+                Ok(bytes)
+            })();
+            let copied = match copied {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    drop(output);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(FsError::Io(error));
+                }
+            };
+            drop(output);
+            let source_len = match std::fs::metadata(src) {
+                Ok(metadata) => metadata.len(),
+                Err(error) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(FsError::Io(error));
+                }
+            };
+            if copied != source_len {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(FsError::Io(io::Error::new(
                     io::ErrorKind::Other,
                     "copy verification failed: size mismatch",
                 )));
             }
-            if dest.exists() {
-                let _ = std::fs::remove_file(dest);
+            let backup = if path_entry_exists(dest) {
+                let backup_name = format!(
+                    "{}.mydlm.bak",
+                    dest.file_name().unwrap_or_else(|| OsStr::new("download")).to_string_lossy()
+                );
+                let backup = unique_path(dest.parent().unwrap_or_else(|| Path::new(".")), &backup_name);
+                if let Err(error) = std::fs::rename(dest, &backup) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(FsError::Io(error));
+                }
+                Some(backup)
+            } else {
+                None
+            };
+            if let Err(error) = std::fs::rename(&tmp, dest) {
+                if let Some(backup) = backup.as_ref() {
+                    if !path_entry_exists(dest) {
+                        let _ = std::fs::rename(backup, dest);
+                    }
+                }
+                let _ = std::fs::remove_file(&tmp);
+                return Err(FsError::Io(error));
             }
-            std::fs::rename(&tmp, dest).or_else(|_| {
-                std::fs::copy(&tmp, dest)?;
-                std::fs::remove_file(&tmp)
-            })?;
+            if let Some(backup) = backup {
+                let _ = std::fs::remove_file(backup);
+            }
             std::fs::remove_file(src)?;
             Ok(())
         }
@@ -185,7 +265,26 @@ pub fn free_space(path: &Path) -> Result<u64, FsError> {
         let (avail, _total) = win::free_space(&probe)?;
         Ok(avail)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(probe.as_os_str().as_bytes())
+            .map_err(|_| FsError::Io(io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL")))?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+        if result != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let stats = unsafe { stats.assume_init() };
+        let block_size = if stats.f_frsize > 0 {
+            stats.f_frsize
+        } else {
+            stats.f_bsize
+        };
+        let available = (stats.f_bavail as u128).saturating_mul(block_size as u128);
+        Ok(available.min(u64::MAX as u128) as u64)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = probe;
         Ok(u64::MAX)
@@ -334,6 +433,10 @@ mod tests {
     #[test]
     fn sanitize_strips_bad_chars_and_reserved_names() {
         assert_eq!(sanitize_filename("my:file*name?.mp4"), "myfilename.mp4");
+        assert_eq!(
+            sanitize_filename("The Mamluk Sultanate: A History.mp4"),
+            "The Mamluk Sultanate A History.mp4"
+        );
         assert_eq!(sanitize_filename("..\\..\\evil.exe"), "evil.exe");
         assert_eq!(sanitize_filename("trailing. . "), "trailing");
         assert_eq!(sanitize_filename("CON"), "_CON");
@@ -357,6 +460,16 @@ mod tests {
         let third = unique_path(dir.path(), "video.mp4");
         assert_eq!(third.file_name().unwrap(), "video (2).mp4");
         assert_eq!(resolve_destination(dir.path(), "video.mp4", true), first);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("missing-target", dir.path().join("dangling.mp4")).unwrap();
+            assert_eq!(
+                unique_path(dir.path(), "dangling.mp4").file_name().unwrap(),
+                "dangling (1).mp4"
+            );
+        }
     }
 
     #[test]
@@ -387,6 +500,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let free = free_space(dir.path()).unwrap();
         assert!(free > 0);
+        #[cfg(unix)]
+        assert!(free < u64::MAX, "Unix free-space lookup should return a real capacity");
+        let not_created = dir.path().join("future").join("nested");
+        assert_eq!(free_space(&not_created).unwrap(), free);
         assert!(ensure_space(dir.path(), 1024, 0).is_ok());
         assert!(ensure_space(dir.path(), u64::MAX / 2, u64::MAX / 2).is_err());
         assert_eq!(human_bytes(512), "512 B");
@@ -399,6 +516,17 @@ mod tests {
     #[test]
     fn atomic_move_handles_overwrite_and_missing_dirs() {
         let dir = tempfile::tempdir().unwrap();
+        let directory_dest = dir.path().join("directory-destination");
+        std::fs::create_dir(&directory_dest).unwrap();
+        let rejected_src = dir.path().join("rejected.bin");
+        std::fs::write(&rejected_src, b"preserve me").unwrap();
+        assert!(matches!(
+            atomic_move(&rejected_src, &directory_dest),
+            Err(FsError::InvalidDestination(_))
+        ));
+        assert_eq!(std::fs::read(&rejected_src).unwrap(), b"preserve me");
+        assert!(directory_dest.is_dir());
+
         let src = dir.path().join("src.bin");
         std::fs::write(&src, b"one").unwrap();
         let dest = dir.path().join("nested").join("dest.bin");
@@ -409,5 +537,9 @@ mod tests {
         std::fs::write(&src2, b"two").unwrap();
         atomic_move(&src2, &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"two");
+        assert!(!src2.exists());
+        assert!(std::fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".mydlm.bak")));
     }
 }

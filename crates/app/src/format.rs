@@ -75,26 +75,48 @@ pub fn host_of(url: &str) -> String {
         .unwrap_or(url);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
-    host.split(':').next().unwrap_or("").to_ascii_lowercase()
+    let host = if let Some(bracketed) = host.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(bracketed)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    host.to_ascii_lowercase()
+}
+
+fn percent_decode_path_component(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 /// Best-effort file name from a URL path (percent-decoded, query stripped).
 pub fn file_name_from_url(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let without_frag = rest.split('#').next().unwrap_or(rest);
-    let path = match without_frag.split_once('/') {
-        Some((_, p)) => p.split('?').next().unwrap_or(p),
+    let without_query_or_fragment = rest.split(['?', '#']).next().unwrap_or(rest);
+    let path = match without_query_or_fragment.split_once('/') {
+        Some((_, p)) => p,
         None => return None,
     };
     let last = path.rsplit('/').next().unwrap_or("");
     if last.is_empty() {
         return None;
     }
-    let cleaned = last.replace("%20", " ");
-    if cleaned.trim().is_empty() {
+    let decoded = percent_decode_path_component(last).unwrap_or_else(|| last.to_string());
+    if decoded.trim().is_empty() {
         None
     } else {
-        Some(cleaned)
+        Some(decoded)
     }
 }
 
@@ -121,4 +143,37 @@ pub fn parent_dir(path: &str) -> String {
         .map(|d| d.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| path.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{file_name_from_url, host_of};
+
+    #[test]
+    fn host_display_handles_ipv6_ports_and_credentials() {
+        assert_eq!(host_of("https://Example.COM:8443/file"), "example.com");
+        assert_eq!(host_of("https://user:secret@[2001:DB8::1]:8443/file"), "2001:db8::1");
+        assert_eq!(host_of("https://[::1]/file"), "::1");
+    }
+
+    #[test]
+    fn url_filename_decodes_utf8_escapes_without_treating_plus_as_space() {
+        assert_eq!(
+            file_name_from_url("https://example.test/files/my%20file.mp4?token=x").as_deref(),
+            Some("my file.mp4")
+        );
+        assert_eq!(
+            file_name_from_url("https://example.test/caf%C3%A9.mp4").as_deref(),
+            Some("café.mp4")
+        );
+        assert_eq!(
+            file_name_from_url("https://example.test/plus+name.txt").as_deref(),
+            Some("plus+name.txt")
+        );
+        assert_eq!(
+            file_name_from_url("https://example.test/bad%ZZ.mp4").as_deref(),
+            Some("bad%ZZ.mp4")
+        );
+        assert_eq!(file_name_from_url("https://example.test?redirect=/file.mp4"), None);
+    }
 }

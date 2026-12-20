@@ -75,51 +75,168 @@ impl Settings {
 }
 
 pub fn default_download_dir() -> String {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let p = Path::new(&profile).join("Downloads");
-        if !p.as_os_str().is_empty() {
-            return p.to_string_lossy().into_owned();
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .or_else(|| {
+            std::env::var_os("HOME").filter(|value| !value.to_string_lossy().trim().is_empty())
+        });
+    if let Some(home) = home {
+        let path = PathBuf::from(home).join("Downloads").join("MyDLM");
+        if !path.as_os_str().is_empty() {
+            return path.to_string_lossy().into_owned();
         }
     }
-    "Downloads".to_string()
+    "Downloads/MyDLM".to_string()
 }
 
-/// Resolve the settings file: MYDLM_APP_CONFIG_DIR, then APPDATA\\MyDLM.
-pub fn config_path() -> PathBuf {
-    if let Ok(dir) = std::env::var(CONFIG_DIR_ENV) {
-        if !dir.trim().is_empty() {
-            return PathBuf::from(dir).join("settings.json");
-        }
+fn config_path_from(
+    override_dir: Option<&str>,
+    appdata: Option<&str>,
+    xdg_config: Option<&str>,
+    home: Option<&str>,
+    windows: bool,
+) -> PathBuf {
+    if let Some(dir) = override_dir.filter(|dir| !dir.trim().is_empty()) {
+        return PathBuf::from(dir).join("settings.json");
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("MyDLM").join("settings.json");
-        }
+    if let Some(dir) = appdata.filter(|dir| !dir.trim().is_empty()) {
+        return PathBuf::from(dir).join("MyDLM").join("settings.json");
+    }
+    if let Some(dir) = xdg_config.filter(|dir| !dir.trim().is_empty()) {
+        return PathBuf::from(dir).join("mydlm").join("settings.json");
+    }
+    if let Some(home) = home.filter(|home| !home.trim().is_empty()) {
+        let base = PathBuf::from(home);
+        let dir = if windows {
+            base.join("AppData").join("Roaming").join("MyDLM")
+        } else {
+            base.join(".config").join("mydlm")
+        };
+        return dir.join("settings.json");
     }
     PathBuf::from("settings.json")
 }
 
+/// Resolve the settings file from an explicit override, then platform config dirs.
+pub fn config_path() -> PathBuf {
+    let override_dir = std::env::var(CONFIG_DIR_ENV).ok();
+    let appdata = std::env::var("APPDATA").ok();
+    let xdg_config = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("USERPROFILE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("HOME").ok().filter(|value| !value.trim().is_empty()));
+    config_path_from(
+        override_dir.as_deref(),
+        appdata.as_deref(),
+        xdg_config.as_deref(),
+        home.as_deref(),
+        cfg!(windows),
+    )
+}
+
 pub fn load_from(path: &Path) -> Settings {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes)
+    let read_settings = |candidate: &Path| {
+        std::fs::read(candidate)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
             .map(Settings::sanitized)
-            .unwrap_or_default(),
-        Err(_) => Settings::default(),
+    };
+    read_settings(path)
+        .or_else(|| read_settings(&path.with_extension("json.bak")))
+        .unwrap_or_default()
+}
+
+fn recover_settings_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
+    let is_valid = |candidate: &Path| {
+        std::fs::read(candidate)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
+            .is_some()
+    };
+    if backup.exists() && (!path.exists() || !is_valid(path)) && is_valid(backup) {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(backup, path)?;
     }
+    Ok(())
 }
 
 pub fn save_to(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "settings destination is a directory",
+        ));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
+    let backup = path.with_extension("json.bak");
+    recover_settings_backup(path, &backup)?;
     let clean = settings.clone().sanitized();
     let data = serde_json::to_vec_pretty(&clean)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)?;
+    match std::fs::symlink_metadata(&tmp) {
+        Ok(metadata) if metadata.file_type().is_file() => std::fs::remove_file(&tmp)?,
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "settings temporary path is not a regular file",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut temporary = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    use std::io::Write;
+    if let Err(error) = temporary.write_all(&data).and_then(|()| temporary.sync_all()) {
+        drop(temporary);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    drop(temporary);
+    #[cfg(windows)]
+    {
+        if path.exists() {
+            // std::fs::rename does not replace an existing destination on Windows.
+            // Keep a rollback copy so a failed install does not lose the old settings.
+            if backup.exists() {
+                if let Err(error) = std::fs::remove_file(&backup) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(error);
+                }
+            }
+            if let Err(error) = std::fs::rename(path, &backup) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(error);
+            }
+            if let Err(install_error) = std::fs::rename(&tmp, path) {
+                let restore_error = std::fs::rename(&backup, path).err();
+                let _ = std::fs::remove_file(&tmp);
+                return match restore_error {
+                    Some(restore_error) => Err(std::io::Error::new(
+                        install_error.kind(),
+                        format!("settings install failed: {install_error}; restore failed: {restore_error}"),
+                    )),
+                    None => Err(install_error),
+                };
+            }
+            let _ = std::fs::remove_file(backup);
+            return Ok(());
+        }
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -145,4 +262,82 @@ pub fn parse_minute(text: &str) -> Option<u16> {
         return None;
     }
     Some(h * 60 + m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{config_path_from, load_from, recover_settings_backup, save_to, Settings};
+    use std::path::PathBuf;
+
+    #[test]
+    fn settings_load_recovers_backup_and_save_rejects_directory_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let backup = path.with_extension("json.bak");
+        let recovered = Settings {
+            concurrency: 7,
+            ..Settings::default()
+        };
+        std::fs::write(&backup, serde_json::to_vec(&recovered).unwrap()).unwrap();
+        std::fs::write(&path, b"not valid json").unwrap();
+        assert_eq!(load_from(&path), recovered.sanitized());
+        recover_settings_backup(&path, &backup).unwrap();
+        assert_eq!(load_from(&path), recovered.sanitized());
+        assert!(!backup.exists());
+        let next = Settings {
+            segments: 3,
+            ..Settings::default()
+        };
+        save_to(&path, &next).unwrap();
+        assert_eq!(load_from(&path), next.sanitized());
+
+        let bad_path = dir.path().join("directory.json");
+        std::fs::create_dir(&bad_path).unwrap();
+        assert!(save_to(&bad_path, &Settings::default()).is_err());
+        assert!(!bad_path.with_extension("json.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_save_refuses_symlinked_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&outside, path.with_extension("json.tmp")).unwrap();
+        assert!(save_to(&path, &Settings::default()).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn config_path_precedence_and_platform_fallbacks() {
+        assert_eq!(
+            config_path_from(Some("override"), Some("appdata"), Some("xdg"), Some("home"), false),
+            PathBuf::from("override/settings.json")
+        );
+        assert_eq!(
+            config_path_from(None, Some("appdata"), Some("xdg"), Some("home"), false),
+            PathBuf::from("appdata/MyDLM/settings.json")
+        );
+        assert_eq!(
+            config_path_from(None, None, Some("xdg"), Some("home"), false),
+            PathBuf::from("xdg/mydlm/settings.json")
+        );
+        assert_eq!(
+            config_path_from(Some(" "), Some(""), Some("xdg"), Some("home"), false),
+            PathBuf::from("xdg/mydlm/settings.json")
+        );
+        assert_eq!(
+            config_path_from(None, None, None, Some("home"), false),
+            PathBuf::from("home/.config/mydlm/settings.json")
+        );
+        assert_eq!(
+            config_path_from(None, None, None, Some("profile"), true),
+            PathBuf::from("profile/AppData/Roaming/MyDLM/settings.json")
+        );
+        assert_eq!(
+            config_path_from(None, None, None, None, false),
+            PathBuf::from("settings.json")
+        );
+    }
 }

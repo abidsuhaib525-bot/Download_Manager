@@ -17,24 +17,37 @@ var STREAM_TYPES = /^(application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)|vid
 var nativePort = null;
 var queue = Promise.resolve();
 var settings = { takeover: true, sniff: true };
+var settingsReady = false;
 var mediaByTab = {};
 
 function loadSettings() {
   try {
     if (typeof chrome.storage !== "undefined" && chrome.storage.local) {
       chrome.storage.local.get({ takeover: true, sniff: true }, function (v) {
-        if (chrome.runtime.lastError || !v) return;
+        if (settingsReady) return;
+        if (chrome.runtime.lastError || !v) {
+          settings.takeover = false;
+          settingsReady = true;
+          return;
+        }
         settings.takeover = v.takeover !== false;
         settings.sniff = v.sniff !== false;
+        settingsReady = true;
       });
+    } else {
+      settingsReady = true;
     }
-  } catch (e) {}
+  } catch (e) {
+    settings.takeover = false;
+    settingsReady = true;
+  }
 }
 loadSettings();
 
 function saveSettings(next) {
   settings.takeover = next.takeover !== false;
   settings.sniff = next.sniff !== false;
+  settingsReady = true;
   try {
     if (typeof chrome.storage !== "undefined" && chrome.storage.local) {
       chrome.storage.local.set({ takeover: settings.takeover, sniff: settings.sniff });
@@ -111,13 +124,17 @@ function sendNativeOnce(payload, timeoutMs) {
   });
 }
 
-// Serialize native requests (host reads one stdio request at a time) and
-// reconnect once if the port dropped (engine/host restart, SW idle death).
+// Serialize requests because the host reads one stdio message at a time.
+// Retry only idempotent pings after a disconnect; enqueue replies may be lost
+// after the host has already accepted the job.
 function sendNative(payload, timeoutMs) {
   var ms = timeoutMs || TIMEOUT_DEFAULT_MS;
   var run = queue.then(function () {
     return sendNativeOnce(payload, ms).catch(function (firstErr) {
       dropPort();
+      // Replaying a timed-out enqueue can create a duplicate job if the host
+      // accepted it before its response was lost. Only retry idempotent pings.
+      if (!payload || payload.action !== "ping") throw firstErr;
       return sendNativeOnce(payload, ms).catch(function () { throw firstErr; });
     });
   });
@@ -296,7 +313,7 @@ function isBrowserDownloadCandidate(item) {
 }
 
 function handleBrowserDownload(item) {
-  if (!settings.takeover || !isBrowserDownloadCandidate(item)) return;
+  if (!settingsReady || !settings.takeover || !isBrowserDownloadCandidate(item)) return;
   chrome.downloads.cancel(item.id, function () {
     void chrome.runtime.lastError;
     chrome.downloads.erase({ id: item.id }, function () { void chrome.runtime.lastError; });

@@ -1622,6 +1622,7 @@ dependencies = [
 name = "mydlm-fs"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "mydlm-core",
  "tempfile",
  "thiserror 2.0.21",

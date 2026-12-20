@@ -295,52 +295,48 @@ fn parse_url_expire(url: &str) -> Option<u64> {
 /// Accept a raw video id or common URL shapes and return the 11-char id.
 pub fn parse_video_id(input: &str) -> Option<String> {
     let s = input.trim();
-    if s.len() == 11
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    let valid_id = |id: &str| {
+        id.len() == 11
+            && id
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    };
+    if valid_id(s) {
         return Some(s.to_string());
     }
-    let candidate = if let Some(rest) = s.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = s.strip_prefix("http://") {
-        rest
-    } else if s.starts_with("youtu.be/") || s.starts_with("www.youtube.com/") || s.starts_with("youtube.com/") {
-        s
-    } else {
+
+    let parsed = url::Url::parse(s)
+        .or_else(|_| url::Url::parse(&format!("https://{s}")))
+        .ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return None;
-    };
-    if let Some(rest) = candidate.strip_prefix("youtu.be/") {
-        let id: String = rest.chars().take_while(|c| *c != '?' && *c != '&' && *c != '/').collect();
-        if id.len() == 11 {
-            return Some(id);
-        }
     }
-    let host = candidate.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
-    let host_ok = host == "youtube.com"
-        || host == "www.youtube.com"
-        || host == "m.youtube.com"
-        || host == "music.youtube.com"
-        || host == "youtube-nocookie.com"
-        || host == "www.youtube-nocookie.com";
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host == "youtu.be" {
+        let id = parsed.path_segments()?.next()?;
+        return valid_id(id).then(|| id.to_string());
+    }
+    let host_ok = matches!(
+        host.as_str(),
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "music.youtube.com"
+            | "youtube-nocookie.com"
+            | "www.youtube-nocookie.com"
+    );
     if !host_ok {
         return None;
     }
-    let after_host = candidate.split('/').skip(1).collect::<Vec<_>>().join("/");
-    for (k, v) in url::form_urlencoded::parse(after_host.split('?').nth(1).unwrap_or("").as_bytes()) {
-        if k == "v" && v.len() == 11 {
-            return Some(v.into_owned());
+    if let Some((_, id)) = parsed.query_pairs().find(|(key, _)| key.as_ref() == "v") {
+        if valid_id(&id) {
+            return Some(id.into_owned());
         }
     }
-    let segs: Vec<&str> = after_host.split('/').collect();
-    for (i, seg) in segs.iter().enumerate() {
-        if matches!(*seg, "shorts" | "embed" | "live" | "v") {
-            if let Some(rest) = segs.get(i + 1) {
-                let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-                if id.len() == 11 {
-                    return Some(id);
-                }
-            }
+    let segments: Vec<&str> = parsed.path_segments()?.filter(|segment| !segment.is_empty()).collect();
+    for pair in segments.windows(2) {
+        if matches!(pair[0], "shorts" | "embed" | "live" | "v") && valid_id(pair[1]) {
+            return Some(pair[1].to_string());
         }
     }
     None

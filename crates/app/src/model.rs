@@ -7,7 +7,9 @@ use mydlm_classify::{FileKind, FileTypeDb};
 use mydlm_core::{DownloadJob, DownloadStatus, Segment};
 
 pub fn bytes_done(segments: &[Segment]) -> u64 {
-    segments.iter().map(|s| s.done).sum()
+    segments.iter().fold(0u64, |total, segment| {
+        total.saturating_add(segment.done.min(segment.len()))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +122,7 @@ impl JobRow {
             host: crate::format::host_of(&job.url),
             status: job.status,
             total: job.total_bytes,
-            done: bytes_done(&job.segments),
+            done: job.bytes_done(),
             error: job.error.clone(),
             category: Category::from_kind(classification.kind),
             headers: job.headers.len(),
@@ -176,6 +178,27 @@ pub fn visible_rows(rows: &[JobRow], filter: Filter, search: &str, sort: SortBy)
         SortBy::Status => out.sort_by_key(|r| status_rank(r.status)),
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bytes_done;
+    use mydlm_core::Segment;
+
+    #[test]
+    fn byte_progress_clamps_corrupt_segments_and_saturates_overflow() {
+        let segments = [
+            Segment { index: 0, start: 0, end: 9, done: u64::MAX },
+            Segment { index: 1, start: 10, end: 19, done: 5 },
+            Segment { index: 2, start: 30, end: 20, done: 9 },
+        ];
+        assert_eq!(bytes_done(&segments), 15);
+        let huge = [
+            Segment { index: 0, start: 0, end: u64::MAX - 1, done: u64::MAX - 1 },
+            Segment { index: 1, start: 0, end: 1, done: 2 },
+        ];
+        assert_eq!(bytes_done(&huge), u64::MAX);
+    }
 }
 
 fn status_rank(status: DownloadStatus) -> u8 {

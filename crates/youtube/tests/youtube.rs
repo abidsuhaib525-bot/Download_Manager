@@ -136,9 +136,21 @@ fn video_id_parsing_variants() {
     assert_eq!(parse_video_id("dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
     assert_eq!(parse_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
     assert_eq!(parse_video_id("https://youtu.be/dQw4w9WgXcQ?t=42").as_deref(), Some("dQw4w9WgXcQ"));
+    assert_eq!(parse_video_id("https://youtu.be/I69CcMW-NYU").as_deref(), Some("I69CcMW-NYU"));
+    assert_eq!(parse_video_id("HTTPS://YOUTU.BE/I69CcMW-NYU").as_deref(), Some("I69CcMW-NYU"));
+    assert_eq!(parse_video_id("youtu.be/I69CcMW-NYU").as_deref(), Some("I69CcMW-NYU"));
+    for url in [
+        "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtube-nocookie.com/embed/dQw4w9WgXcQ",
+    ] {
+        assert_eq!(parse_video_id(url).as_deref(), Some("dQw4w9WgXcQ"));
+    }
     assert_eq!(parse_video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
     assert_eq!(parse_video_id("https://www.youtube.com/embed/dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
     assert!(parse_video_id("https://example.com/watch?v=dQw4w9WgXcQ").is_none());
+    assert!(parse_video_id("https://youtube.com.evil.test/watch?v=dQw4w9WgXcQ").is_none());
+    assert!(parse_video_id("ftp://youtu.be/dQw4w9WgXcQ").is_none());
     assert!(parse_video_id("short").is_none());
 }
 

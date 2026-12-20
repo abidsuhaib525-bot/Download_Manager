@@ -19,8 +19,9 @@ Run the live checklist:
 | Integration | Browser capture | Chromium MV3 + Firefox MV2 extension v0.2: chrome.downloads download takeover (cancel + route to host with Referer/Cookie/UA, YouTube referrer -> add_youtube), webRequest media sniffer per tab, toolbar popup (host status, takeover toggle, grabbed media + Download, Grab page links), YouTube button + quality menu, context menus; signed CRX3 auto-installed into Chrome/Edge via HKCU external-extension registry by installer; native messaging host manifests for Chrome/Edge/Firefox | verified |
 | Integration | mydlm:// protocol handler | mydlm-protocol.exe routes URIs and URLs to engine pipe | verified |
 | Integration | IE MenuExt + toolbar | mydlm-bridge-ie registers MenuExt script and Extensions toolbar button | verified |
-| Engine | Segmented HTTP download + resume | mydlm-engine byte-range segments, ETag-aware restart, crash recovery | implemented |
-| Engine | Queue + concurrency control | Semaphore-bounded queue; live configure IPC op (segments, global speed ceiling) | implemented |
+| Engine | Segmented HTTP download + resume | mydlm-engine byte-range segments with verified range probing, sequential fallback, strong ETag/Last-Modified validation, crash recovery with one-time legacy state migration, bounded request/body retries, 30-second response-header and stream-idle timeouts, Retry-After support and disk-space checks | implemented |
+| Engine | Server-provided filenames | Safe Content-Disposition filename/filename* parsing, percent-decoded URL path names; auto-selected destinations are collision-safe and preserve partial bytes on rename | implemented |
+| Engine | Queue + concurrency control | Dynamically adjustable active-job limit with cancellation-aware waiters (queued jobs can pause immediately); persisted paused/failed jobs can be removed; live configure IPC op (concurrency, segments, global speed ceiling) | implemented |
 | Engine | Speed limiter | Global speed_limit_bps in engine live config, pushed from UI settings | implemented |
 | App | Scheduler | Windowed start/stop scheduler tick pauses and resumes active jobs | implemented |
 | App | Tray + global hotkey | Win32 tray icon, close-to-tray, Ctrl+Alt+N | implemented |

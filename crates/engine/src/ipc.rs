@@ -1,9 +1,41 @@
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::{Engine, EngineError};
 
 pub const DEFAULT_PIPE: &str = r"\\.\pipe\mydlm-engine";
+const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
+
+/// Read one newline-delimited request without allowing an unbounded allocation.
+async fn read_request_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if line.is_empty() { Ok(None) } else { Ok(Some(line)) };
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let count = newline.map(|index| index + 1).unwrap_or(available.len());
+        if line.len().saturating_add(count) > MAX_REQUEST_LINE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "IPC request line exceeds 1 MiB limit",
+            ));
+        }
+        let done = newline.is_some();
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if done {
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(line));
+        }
+    }
+}
 
 /// Serve line-delimited JSON on a named pipe (Windows). One request per line,
 /// one response per line; `subscribe` streams engine events.
@@ -40,8 +72,10 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let (reader, mut writer) = tokio::io::split(stream);
-    let mut lines = BufReader::new(reader).lines();
-    while let Some(line) = lines.next_line().await? {
+    let mut reader = BufReader::new(reader);
+    while let Some(line) = read_request_line(&mut reader).await? {
+        let line = std::str::from_utf8(&line)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -94,7 +128,36 @@ where
                 }
             }
             "configure" => {
-                let segments = req.get("segments").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let concurrency = match req.get("concurrency") {
+                    None => None,
+                    Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                        Some(n) => Some(n),
+                        None => {
+                            write_value(&mut writer, &json!({ "ok": false, "error": "concurrency must be an integer" })).await?;
+                            continue;
+                        }
+                    },
+                };
+                let segments = match req.get("segments") {
+                    None => None,
+                    Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                        Some(n) => Some(n),
+                        None => {
+                            write_value(&mut writer, &json!({ "ok": false, "error": "segments must be an integer" })).await?;
+                            continue;
+                        }
+                    },
+                };
+                let download_dir = match req.get("download_dir") {
+                    None => None,
+                    Some(v) => match v.as_str().filter(|path| !path.trim().is_empty()) {
+                        Some(path) => Some(std::path::PathBuf::from(path)),
+                        None => {
+                            write_value(&mut writer, &json!({ "ok": false, "error": "download_dir must be a non-empty path" })).await?;
+                            continue;
+                        }
+                    },
+                };
                 let speed = match req.get("speed_limit_bps") {
                     None => None,
                     Some(Value::Null) => Some(None),
@@ -110,12 +173,13 @@ where
                         }
                     },
                 };
-                match engine.configure(segments, speed) {
+                match engine.configure(concurrency, segments, speed, download_dir) {
                     Ok(live) => {
                         write_value(
                             &mut writer,
                             &json!({
                                 "ok": true,
+                                "concurrency": live.concurrency,
                                 "segments": live.segments,
                                 "speed_limit_bps": live.speed_limit_bps,
                             }),
@@ -147,4 +211,36 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_request_line, MAX_REQUEST_LINE_BYTES};
+    use tokio::io::BufReader;
+
+    #[tokio::test]
+    async fn bounded_line_reader_handles_crlf_and_final_unterminated_line() {
+        let input = std::io::Cursor::new(b"ping\r\nlist".to_vec());
+        let mut reader = BufReader::new(input);
+        assert_eq!(read_request_line(&mut reader).await.unwrap(), Some(b"ping".to_vec()));
+        assert_eq!(read_request_line(&mut reader).await.unwrap(), Some(b"list".to_vec()));
+        assert_eq!(read_request_line(&mut reader).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn bounded_line_reader_accepts_a_line_at_the_size_limit() {
+        let mut input = vec![b'x'; MAX_REQUEST_LINE_BYTES - 1];
+        input.push(b'\n');
+        let mut reader = BufReader::new(std::io::Cursor::new(input));
+        let line = read_request_line(&mut reader).await.unwrap().unwrap();
+        assert_eq!(line.len(), MAX_REQUEST_LINE_BYTES - 1);
+    }
+
+    #[tokio::test]
+    async fn bounded_line_reader_rejects_oversized_request() {
+        let input = std::io::Cursor::new(vec![b'x'; MAX_REQUEST_LINE_BYTES + 1]);
+        let mut reader = BufReader::new(input);
+        let error = read_request_line(&mut reader).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
 }
