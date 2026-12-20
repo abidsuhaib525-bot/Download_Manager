@@ -335,7 +335,8 @@ async fn restarts_sequential_download_after_a_truncated_body() {
     let job = wait_status(&engine, &id, DownloadStatus::Completed, Duration::from_secs(10)).await;
     assert_eq!(std::fs::read(&job.destination).unwrap(), data);
     assert_eq!(job.stream_bytes_done, 72_000);
-    assert!(server.requests.load(Ordering::Relaxed) >= 5);
+    // HEAD + range probe + truncated GET + full restart GET.
+    assert!(server.requests.load(Ordering::Relaxed) >= 4);
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mydlm_core::{DownloadId, DownloadJob, DownloadStatus};
 use serde::{Deserialize, Serialize};
@@ -819,7 +819,7 @@ mod tests {
             status: DownloadStatus::Paused,
             total_bytes: Some(10),
             stream_bytes_done: 4,
-            segments: plan_segments(10, 1),
+            segments: mydlm_core::plan_segments(10, 1),
             etag: None,
             last_modified: None,
             headers: HashMap::new(),
@@ -1090,7 +1090,9 @@ mod tests {
         assert!(names.iter().any(|name| name == "movie.mp4"));
         assert!(names.iter().any(|name| name == "movie (1).mp4"));
         for id in [&first, &second] {
-            tokio::time::timeout(Duration::from_secs(3), async {
+            // Connection-refused probes are retried with backoff, which can
+            // take several seconds on Windows loopback.
+            tokio::time::timeout(Duration::from_secs(30), async {
                 loop {
                     if engine
                         .get(id)

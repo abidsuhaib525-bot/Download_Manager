@@ -48,6 +48,17 @@ fn header_str(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String
         .map(|s| s.to_string())
 }
 
+/// Parse the declared Content-Length header.
+///
+/// `reqwest::Response::content_length()` reports the body size hint, which is
+/// `0` for a HEAD response even when the server advertised a Content-Length.
+fn declared_content_length(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
 fn disposition_parameters(value: &str) -> Option<Vec<&str>> {
     let mut parameters = Vec::new();
     let mut start = 0;
@@ -104,6 +115,18 @@ fn disposition_parameter_value(raw: &str) -> Option<String> {
     }
 }
 
+/// Decode an RFC 5987 extended parameter value (`charset'language'value`).
+fn decode_extended_parameter(raw: &str) -> Option<String> {
+    let (charset, rest) = raw.split_once('\'')?;
+    let (_language, value) = rest.split_once('\'')?;
+    let charset = charset.trim();
+    if charset.eq_ignore_ascii_case("utf-8") {
+        percent_decode(value)
+    } else {
+        None
+    }
+}
+
 fn content_disposition_filename(value: &str) -> Option<String> {
     let mut plain = None;
     let mut encoded = None;
@@ -113,16 +136,7 @@ fn content_disposition_filename(value: &str) -> Option<String> {
         };
         let raw = disposition_parameter_value(raw)?;
         if key.trim().eq_ignore_ascii_case("filename*") {
-            encoded = match raw.split_once("''") {
-                Some((metadata, value)) => {
-                    let charset = metadata.split('\'').next().unwrap_or(metadata);
-                    charset
-                        .eq_ignore_ascii_case("utf-8")
-                        .then(|| percent_decode(value))
-                        .flatten()
-                }
-                None => percent_decode(&raw),
-            };
+            encoded = decode_extended_parameter(&raw);
         } else if key.trim().eq_ignore_ascii_case("filename") {
             plain = Some(raw);
         }
@@ -219,7 +233,7 @@ async fn probe(
     let mut head_filename = None;
     if let Ok(Ok(resp)) = head_result {
         if resp.status().is_success() {
-            head_total = resp.content_length();
+            head_total = declared_content_length(resp.headers());
             head_etag = header_str(resp.headers(), "etag");
             head_modified = header_str(resp.headers(), "last-modified");
             head_filename = suggested_filename(resp.headers());
@@ -255,7 +269,7 @@ async fn probe(
     let total = range_total
         .or_else(|| {
             if resp.status() == reqwest::StatusCode::OK {
-                resp.content_length()
+                declared_content_length(resp.headers()).or_else(|| resp.content_length())
             } else {
                 None
             }
@@ -284,7 +298,9 @@ fn validators_changed(
     new_modified: Option<&str>,
     has_partial_data: bool,
 ) -> bool {
-    let strong = |etag: Option<&str>| etag.filter(|value| !value.trim_start().starts_with("W/"));
+    fn strong(etag: Option<&str>) -> Option<&str> {
+        etag.filter(|value| !value.trim_start().starts_with("W/"))
+    }
     match (strong(old_etag), strong(new_etag)) {
         (Some(old), Some(new)) => old != new,
         (Some(_), None) | (None, Some(_)) => true,
@@ -869,7 +885,7 @@ async fn run_sequential(
     let mut last_done = 0u64;
     let mut last_time = Instant::now();
     let mut body_attempts = 1u32;
-    let mut retry_reason: Option<String> = None;
+    let mut retry_reason: Option<String>;
 
     loop {
         retry_reason = None;
@@ -1335,6 +1351,22 @@ mod tests {
         assert_eq!(
             content_disposition_filename("attachment; filename=plain.txt; filename*=UTF-8'en'caf%C3%A9%20menu.pdf"),
             Some("café menu.pdf".into())
+        );
+        assert_eq!(
+            content_disposition_filename("attachment; filename*=utf-8''empty-lang.txt"),
+            Some("empty-lang.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename=fallback.txt; filename*=UTF-8'en'caf%C3%A9.txt"
+            ),
+            Some("café.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename=fallback.txt; filename*=ISO-8859-1'en'caf%E9.txt"
+            ),
+            Some("fallback.txt".into())
         );
         assert_eq!(content_disposition_filename("inline; size=123"), None);
         assert_eq!(content_disposition_filename("attachment; filename=\"unfinished"), None);

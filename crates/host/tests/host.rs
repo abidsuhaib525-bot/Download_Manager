@@ -253,15 +253,24 @@ async fn host_to_engine_pipe_download_chain() {
     let job_id = reply["jobId"].as_str().unwrap().to_string();
     assert!(job_id.starts_with("job-"), "job id: {job_id}");
 
-    let mut ok = false;
+    // The destination is preallocated to `total` before segments are written,
+    // so poll the persisted job status rather than the file length.
+    let mut completed = false;
     for _ in 0..200 {
-        if std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == total {
-            ok = true;
+        let list = pipe.request(&json!({ "op": "list" })).unwrap();
+        let done = list["ok"] == true
+            && list["jobs"].as_array().is_some_and(|jobs| {
+                jobs.iter()
+                    .any(|j| j["id"] == job_id && j["status"] == "completed")
+            });
+        if done {
+            completed = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(ok, "download did not complete; file exists: {}", dest.exists());
+    assert!(completed, "download did not complete; file exists: {}", dest.exists());
+    assert_eq!(std::fs::metadata(&dest).unwrap().len(), total);
     assert_eq!(std::fs::read(&dest).unwrap(), file.body);
 
     // list over the same pipe should show the job.

@@ -280,9 +280,10 @@ mod tests {
         };
         std::fs::write(&backup, serde_json::to_vec(&recovered).unwrap()).unwrap();
         std::fs::write(&path, b"not valid json").unwrap();
-        assert_eq!(load_from(&path), recovered.sanitized());
+        let expected = recovered.sanitized();
+        assert_eq!(load_from(&path), expected);
         recover_settings_backup(&path, &backup).unwrap();
-        assert_eq!(load_from(&path), recovered.sanitized());
+        assert_eq!(load_from(&path), expected);
         assert!(!backup.exists());
         let next = Settings {
             segments: 3,

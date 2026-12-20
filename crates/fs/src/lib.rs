@@ -6,6 +6,7 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
