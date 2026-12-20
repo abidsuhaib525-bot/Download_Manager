@@ -59,7 +59,7 @@
   }
 
   function render() {
-    countEl.textContent = media.length + (media.length === 1 ? " media found" : " media found");
+    countEl.textContent = media.length + (media.length === 1 ? " item found" : " items found");
     emptyEl.style.display = media.length ? "none" : "block";
     Array.prototype.slice.call(listEl.querySelectorAll(".item")).forEach(function (n) { n.remove(); });
     media.forEach(function (m) {

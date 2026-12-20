@@ -47,13 +47,10 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "page-bridge.js",
-        "popup.html"
+        "page-bridge.js"
       ],
       "matches": [
-        "https://*.youtube.com/*",
-        "http://*/*",
-        "https://*/*"
+        "https://*.youtube.com/*"
       ]
     }
   ],

@@ -39,6 +39,7 @@ test("chrome manifest is MV3 and referenced files exist", () => {
     for (const r of war.resources) assert.ok(exists(r), "missing web_accessible_resource " + r);
   }
   assert.deepEqual(m.web_accessible_resources[0].resources, ["page-bridge.js"]);
+  assert.deepEqual(m.web_accessible_resources[0].matches, ["https://*.youtube.com/*"]);
 });
 
 test("chrome manifest key pins the extension id", () => {
@@ -70,9 +71,6 @@ test("shared + logic scripts identical between chrome and firefox builds", () =>
     const a = fs.readFileSync(path.join(EXT, f), "utf8");
     const b = fs.readFileSync(path.join(FF, f), "utf8");
     assert.equal(a, b, f + " drifted between extension/ and extension-firefox/");
-  }
-  for (const f of ["tests/links.test.cjs", "tests/quality.test.cjs"]) {
-    void f;
   }
 });
 

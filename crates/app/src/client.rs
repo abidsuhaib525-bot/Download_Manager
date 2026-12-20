@@ -23,6 +23,12 @@ pub enum Command {
     Pause(String),
     Resume(String),
     Cancel(String),
+    Configure {
+        concurrency: u32,
+        segments: u32,
+        speed_limit_bps: Option<u64>,
+        download_dir: String,
+    },
     Refresh,
 }
 
@@ -52,10 +58,17 @@ impl EngineClient {
             .or_else(|| std::env::var("MYDLM_ENGINE_PIPE").ok())
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_PIPE.to_string());
-        std::thread::Builder::new()
+        let startup_events = evt_tx.clone();
+        if let Err(error) = std::thread::Builder::new()
             .name("mydlm-engine-client".into())
             .spawn(move || worker(pipe_name, cmd_rx, evt_tx))
-            .ok();
+        {
+            let _ = startup_events.send(Event::Snapshot(Snapshot {
+                jobs: Vec::new(),
+                connected: false,
+                message: Some(format!("could not start engine client: {error}")),
+            }));
+        }
         Self { tx: cmd_tx, events: evt_rx }
     }
 
@@ -85,7 +98,13 @@ fn build_enqueue(url: &str, destination: Option<String>, referer: Option<String>
     if url.is_empty() {
         return Err("download URL is empty".to_string());
     }
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    let supported_scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        })
+        .unwrap_or(false);
+    if !supported_scheme {
         return Err("only http:// and https:// links are supported".to_string());
     }
     let mut headers: HashMap<String, String> = HashMap::new();
@@ -105,8 +124,7 @@ fn build_enqueue(url: &str, destination: Option<String>, referer: Option<String>
     Ok(req)
 }
 
-fn snapshot(pipe: &mut EnginePipe) -> Result<Vec<DownloadJob>, String> {
-    let reply = request(pipe, &json!({ "op": "list" }))?;
+fn decode_snapshot(reply: &Value) -> Result<Vec<DownloadJob>, String> {
     if reply.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(reply
             .get("error")
@@ -114,12 +132,18 @@ fn snapshot(pipe: &mut EnginePipe) -> Result<Vec<DownloadJob>, String> {
             .unwrap_or("engine rejected list")
             .to_string());
     }
-    let jobs = reply
+    reply
         .get("jobs")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|j| serde_json::from_value(j.clone()).ok()).collect())
-        .unwrap_or_default();
-    Ok(jobs)
+        .ok_or_else(|| "engine returned a malformed job list".to_string())?
+        .iter()
+        .map(|job| serde_json::from_value(job.clone()).map_err(|error| error.to_string()))
+        .collect()
+}
+
+fn snapshot(pipe: &mut EnginePipe) -> Result<Vec<DownloadJob>, String> {
+    let reply = request(pipe, &json!({ "op": "list" }))?;
+    decode_snapshot(&reply)
 }
 
 fn worker(pipe_name: String, cmd_rx: Receiver<Command>, evt_tx: Sender<Event>) {
@@ -165,6 +189,11 @@ fn worker(pipe_name: String, cmd_rx: Receiver<Command>, evt_tx: Sender<Event>) {
                 Command::Pause(id) => request(active, &json!({ "op": "pause", "id": id })).and_then(ok_only),
                 Command::Resume(id) => request(active, &json!({ "op": "resume", "id": id })).and_then(ok_only),
                 Command::Cancel(id) => request(active, &json!({ "op": "cancel", "id": id })).and_then(ok_only),
+                Command::Configure { concurrency, segments, speed_limit_bps, download_dir } => request(
+                    active,
+                    &json!({ "op": "configure", "concurrency": concurrency, "segments": segments, "speed_limit_bps": speed_limit_bps, "download_dir": download_dir }),
+                )
+                .and_then(ok_only),
                 Command::Refresh => Ok(()),
             };
             match result {
@@ -248,6 +277,28 @@ fn ping(pipe: &mut EnginePipe) -> bool {
 }
 
 /// Open a downloaded file's folder in Explorer (best-effort).
+#[cfg(test)]
+mod tests {
+    use super::{build_enqueue, decode_snapshot};
+    use serde_json::json;
+
+    #[test]
+    fn enqueue_url_scheme_is_case_insensitive_but_rejects_other_protocols() {
+        let request = build_enqueue(" HTTPS://example.test/file.bin ", None, None, None).unwrap();
+        assert_eq!(request["url"], "HTTPS://example.test/file.bin");
+        assert!(build_enqueue("ftp://example.test/file.bin", None, None, None).is_err());
+        assert!(build_enqueue("https:/example.test/file.bin", None, None, None).is_err());
+    }
+
+    #[test]
+    fn snapshot_decode_rejects_missing_or_malformed_job_arrays() {
+        assert!(decode_snapshot(&json!({ "ok": true })).is_err());
+        assert!(decode_snapshot(&json!({ "ok": true, "jobs": [null] })).is_err());
+        assert!(decode_snapshot(&json!({ "ok": false, "error": "unavailable" })).is_err());
+        assert!(decode_snapshot(&json!({ "ok": true, "jobs": [] })).unwrap().is_empty());
+    }
+}
+
 pub fn open_folder(path: &str) {
     #[cfg(windows)]
     {

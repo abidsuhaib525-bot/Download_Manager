@@ -1,24 +1,13 @@
 //! mydlm-engine binary: serves the engine named pipe.
 
-use mydlm_engine::cli::{apply_settings_defaults, parse_args, usage, VERSION};
+use mydlm_engine::cli::{apply_settings_defaults, parse_args, settings_path, usage, VERSION};
 use mydlm_engine::ipc;
 use mydlm_engine::{Engine, EngineConfig};
 
-fn settings_path() -> Option<std::path::PathBuf> {
-    if let Ok(dir) = std::env::var("MYDLM_APP_CONFIG_DIR") {
-        if !dir.trim().is_empty() {
-            return Some(std::path::PathBuf::from(dir).join("settings.json"));
-        }
-    }
-    let appdata = std::env::var("APPDATA").ok()?;
-    Some(std::path::PathBuf::from(appdata).join("MyDLM").join("settings.json"))
-}
-
 fn main() {
     let mut config = EngineConfig::default();
-    if let Some(path) = settings_path() {
-        apply_settings_defaults(&mut config, &path);
-    }
+    let path = settings_path();
+    apply_settings_defaults(&mut config, &path);
     let default_pipe = std::env::var("MYDLM_ENGINE_PIPE")
         .ok()
         .filter(|p| !p.trim().is_empty())

@@ -306,6 +306,14 @@ impl App {
             return;
         }
         self.lang = Lang::from_code(&next.language);
+        self.client.send(crate::client::Command::Configure {
+            concurrency: next.concurrency,
+            segments: next.segments,
+            speed_limit_bps: next
+                .speed_limit_kbps
+                .map(|kbps| kbps.saturating_mul(1024)),
+            download_dir: next.download_dir.clone(),
+        });
         self.settings = next;
         self.show_settings = false;
         self.draft_error = None;

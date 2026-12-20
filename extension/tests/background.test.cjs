@@ -9,7 +9,8 @@ const vm = require("node:vm");
 
 const EXT = path.resolve(__dirname, "..");
 
-function loadBackground(portReply, cookieList) {
+function loadBackground(portReply, cookieList, root) {
+  root = root || EXT;
   const ports = [];
   const menuItems = [];
   let messageListener = null;
@@ -66,7 +67,7 @@ function loadBackground(portReply, cookieList) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   for (const f of ["shared/links.js", "background.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(EXT, f), "utf8"), sandbox, { filename: f });
+    vm.runInContext(fs.readFileSync(path.join(root, f), "utf8"), sandbox, { filename: f });
   }
   return { sandbox, ports, menuItems, messageListener, clickListener };
 }
@@ -134,6 +135,27 @@ test("background reconnects once and retries after native port drop", async () =
   assert.equal(ports.length, 2);
   assert.equal(ports[0].posted.length, 1, "first attempt posted once before drop");
   assert.deepEqual(ports[1].posted[0], { action: "ping" });
+});
+
+test("background does not replay non-idempotent enqueue after a host disconnect", async () => {
+  const { ports, messageListener } = loadBackground((m, port) => {
+    queueMicrotask(() => port.drop());
+  });
+  const reply = await ask(messageListener, { action: "add_generic", url: "https://example.test/file.mp4" });
+  assert.equal(reply.ok, false);
+  assert.equal(ports.length, 1);
+  assert.equal(ports[0].posted.length, 1);
+});
+
+test("Firefox background does not replay enqueue after a host disconnect", async () => {
+  const firefoxRoot = path.resolve(__dirname, "../../extension-firefox");
+  const { ports, messageListener } = loadBackground((m, port) => {
+    queueMicrotask(() => port.drop());
+  }, undefined, firefoxRoot);
+  const reply = await ask(messageListener, { action: "add_generic", url: "https://example.test/file.mp4" });
+  assert.equal(reply.ok, false);
+  assert.equal(ports.length, 1);
+  assert.equal(ports[0].posted.length, 1);
 });
 
 test("background rejects unknown action locally without touching host", async () => {

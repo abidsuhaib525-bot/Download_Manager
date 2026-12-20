@@ -8,4 +8,8 @@ Own muxer, own extractor, own driver stack. No ffmpeg, no yt-dlp.
 - `docs/IPC.md` — protocol spec
 - `docs/CLEAN-ROOM.md` — clean-room rules
 
-Build: `cargo build --workspace`   Test: `cargo test --workspace`
+- Build: `cargo build --workspace`
+- Rust tests: `cargo test --workspace`
+- Browser-extension tests: `node --test 'extension/tests/*.test.cjs'`
+
+GitHub Actions runs the Rust workspace and browser-extension suites on Windows for pushes and pull requests.

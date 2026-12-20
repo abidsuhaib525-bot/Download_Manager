@@ -51,7 +51,11 @@ pub struct Segment {
 impl Segment {
     /// Total bytes covered by this range.
     pub fn len(&self) -> u64 {
-        self.end - self.start + 1
+        if self.end < self.start {
+            0
+        } else {
+            self.end.saturating_sub(self.start).saturating_add(1)
+        }
     }
 
     /// Bytes still missing from this range.
@@ -60,7 +64,7 @@ impl Segment {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.end < self.start
     }
 
     pub fn is_complete(&self) -> bool {
@@ -72,7 +76,7 @@ impl Segment {
         if self.is_complete() {
             None
         } else {
-            Some(self.start + self.done)
+            Some(self.start.saturating_add(self.done))
         }
     }
 }
@@ -103,8 +107,14 @@ pub struct DownloadJob {
     pub id: DownloadId,
     pub url: String,
     pub destination: String,
+    /// True when the engine picked the destination and may use server filename metadata.
+    #[serde(default)]
+    pub auto_destination: bool,
     pub status: DownloadStatus,
     pub total_bytes: Option<u64>,
+    /// Progress for sequential transfers whose total size is unknown.
+    #[serde(default)]
+    pub stream_bytes_done: u64,
     pub segments: Vec<Segment>,
     /// Strong validator for safe resume.
     pub etag: Option<String>,
@@ -120,11 +130,23 @@ pub struct DownloadJob {
 
 impl DownloadJob {
     pub fn bytes_done(&self) -> u64 {
-        self.segments.iter().map(|s| s.done).sum()
+        let done = self
+            .segments
+            .iter()
+            .fold(self.stream_bytes_done, |done, segment| {
+                done.saturating_add(segment.done.min(segment.len()))
+            });
+        self.total_bytes.map_or(done, |total| done.min(total))
     }
 
     pub fn is_complete(&self) -> bool {
-        !self.segments.is_empty() && self.segments.iter().all(|s| s.is_complete())
+        if self.segments.is_empty() {
+            return self
+                .total_bytes
+                .map(|total| self.stream_bytes_done >= total)
+                .unwrap_or(false);
+        }
+        self.segments.iter().all(|s| s.is_complete())
     }
 }
 
@@ -143,6 +165,17 @@ mod tests {
             assert_eq!(s.start, cursor);
             cursor = s.end + 1;
         }
+        assert_eq!(cursor, 100);
+
+        let maximum = plan_segments(u64::MAX, 8);
+        assert_eq!(maximum.first().unwrap().start, 0);
+        assert_eq!(maximum.last().unwrap().end, u64::MAX - 1);
+        assert_eq!(
+            maximum
+                .iter()
+                .fold(0u64, |sum, segment| sum.saturating_add(segment.len())),
+            u64::MAX
+        );
     }
 
     #[test]
@@ -171,6 +204,43 @@ mod tests {
     }
 
     #[test]
+    fn malformed_segment_bounds_do_not_underflow_progress_math() {
+        let segment = Segment { index: 0, start: 20, end: 10, done: 1 };
+        assert!(segment.is_empty());
+        assert_eq!(segment.len(), 0);
+        assert_eq!(segment.remaining(), 0);
+        assert!(segment.is_complete());
+        assert_eq!(segment.next_offset(), None);
+    }
+
+    #[test]
+    fn sequential_unknown_size_progress_roundtrips_and_completes() {
+        let job = DownloadJob {
+            id: "stream".into(),
+            url: "https://example.test/stream".into(),
+            destination: "stream.bin".into(),
+            auto_destination: true,
+            status: DownloadStatus::Completed,
+            total_bytes: Some(42),
+            stream_bytes_done: 42,
+            segments: Vec::new(),
+            etag: None,
+            last_modified: None,
+            headers: HashMap::new(),
+            error: None,
+        };
+        let decoded: DownloadJob = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert_eq!(decoded.bytes_done(), 42);
+        assert!(decoded.is_complete());
+        let mut inconsistent = decoded;
+        inconsistent.stream_bytes_done = 60;
+        assert_eq!(inconsistent.bytes_done(), 42);
+        inconsistent.stream_bytes_done = 0;
+        inconsistent.segments.push(Segment { index: 0, start: 0, end: 9, done: 99 });
+        assert_eq!(inconsistent.bytes_done(), 10);
+    }
+
+    #[test]
     fn job_status_roundtrip() {
         for st in [
             DownloadStatus::Queued,
@@ -188,8 +258,10 @@ mod tests {
                 id: "j1".into(),
                 url: "https://example.com/f".into(),
                 destination: "f".into(),
+                auto_destination: false,
                 status: st,
                 total_bytes: Some(100),
+                stream_bytes_done: 0,
                 segments: plan_segments(100, 4),
                 etag: Some("\"abc\"".into()),
                 last_modified: None,
@@ -217,5 +289,7 @@ mod tests {
         let job: DownloadJob = serde_json::from_str(old).unwrap();
         assert!(job.headers.is_empty());
         assert!(job.error.is_none());
+        assert!(!job.auto_destination);
+        assert_eq!(job.stream_bytes_done, 0);
     }
 }

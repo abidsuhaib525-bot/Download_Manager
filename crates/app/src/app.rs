@@ -166,11 +166,11 @@ impl App {
             self.add_error = Some(self.strings().invalid_url.to_string());
             return;
         }
+        // Let the engine choose and reserve a unique destination when the user
+        // hasn't explicitly requested a path. This avoids overwriting an existing
+        // file or another queued download with the same URL-derived filename.
         let destination = if self.add_dest.trim().is_empty() {
-            let dir = self.settings.download_dir.trim();
-            let filename = format::file_name_from_url(&url)
-                .unwrap_or_else(|| "download.bin".to_string());
-            Some(std::path::Path::new(dir).join(filename).to_string_lossy().into_owned())
+            None
         } else {
             Some(self.add_dest.trim().to_string())
         };
@@ -539,12 +539,25 @@ impl App {
                     self.open_add_dialog();
                 }
                 ui.add_space(4.0);
+                let has_paused = self.rows.iter().any(|row| row.status == DownloadStatus::Paused);
+                let has_active = self.rows.iter().any(|row| model::Filter::is_active_status(row.status));
+                if widgets::icon_button(ui, Icon::Play, "Resume all", theme::GREEN, has_paused).clicked() {
+                    for row in self.rows.iter().filter(|row| row.status == DownloadStatus::Paused) {
+                        self.resume(&row.id);
+                    }
+                }
+                if widgets::icon_button(ui, Icon::Pause, "Pause all", theme::TEXT_2, has_active).clicked() {
+                    for row in self.rows.iter().filter(|row| model::Filter::is_active_status(row.status)) {
+                        self.pause(&row.id);
+                    }
+                }
+                ui.add_space(4.0);
                 let resp = widgets::text_field_with(
                     ui,
                     egui::Id::unique("search-field"),
                     &mut self.search,
                     s.search_hint,
-                    250.0,
+                    220.0,
                     Some(Icon::Search),
                 );
                 if self.focus_search {
@@ -650,13 +663,17 @@ impl App {
                 RowAction::Pause(id) => self.pause(&id),
                 RowAction::Resume(id) => self.resume(&id),
                 RowAction::Cancel(id) => self.cancel(&id),
-                RowAction::Retry { url, destination } => {
-                    self.client.send(Command::Enqueue {
-                        url,
-                        destination: Some(destination),
-                        referer: None,
-                        cookie: None,
-                    });
+                RowAction::Retry { id, url, destination, resume_existing } => {
+                    if resume_existing {
+                        self.resume(&id);
+                    } else {
+                        self.client.send(Command::Enqueue {
+                            url,
+                            destination: Some(destination),
+                            referer: None,
+                            cookie: None,
+                        });
+                    }
                 }
                 RowAction::OpenFolder(path) => client::open_folder(&path),
             }
@@ -805,8 +822,10 @@ impl App {
                         DownloadStatus::Failed | DownloadStatus::Cancelled => {
                             if widgets::icon_button(ui, Icon::Play, s.retry, theme::GREEN, true).clicked() {
                                 actions.push(RowAction::Retry {
+                                    id: row.id.clone(),
                                     url: row.url.clone(),
                                     destination: row.destination.clone(),
+                                    resume_existing: row.status == DownloadStatus::Failed,
                                 });
                             }
                             if widgets::icon_button(ui, Icon::Trash, s.remove, theme::RED, true).clicked() {
@@ -910,7 +929,12 @@ enum RowAction {
     Pause(String),
     Resume(String),
     Cancel(String),
-    Retry { url: String, destination: String },
+    Retry {
+        id: String,
+        url: String,
+        destination: String,
+        resume_existing: bool,
+    },
     OpenFolder(String),
 }
 

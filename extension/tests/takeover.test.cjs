@@ -9,8 +9,9 @@ const vm = require("node:vm");
 
 const EXT = path.resolve(__dirname, "..");
 
-function loadBg(opts) {
+function loadBg(opts, root) {
   opts = opts || {};
+  root = root || EXT;
   const ports = [];
   let messageListener = null;
   let onCreated = null;
@@ -58,7 +59,15 @@ function loadBg(opts) {
     },
     storage: {
       local: {
-        get(defaults, cb) { cb(Object.assign({}, defaults, stored)); },
+        get(defaults, cb) {
+          const result = () => {
+            if (opts.storageError) chrome.runtime.lastError = { message: "storage unavailable" };
+            cb(Object.assign({}, defaults, stored));
+            chrome.runtime.lastError = null;
+          };
+          if (opts.delaySettings) setTimeout(result, opts.delaySettings);
+          else result();
+        },
         set(v) { Object.assign(stored, v); }
       }
     },
@@ -91,7 +100,7 @@ function loadBg(opts) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   for (const f of ["shared/links.js", "background.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(EXT, f), "utf8"), sandbox, { filename: f });
+    vm.runInContext(fs.readFileSync(path.join(root, f), "utf8"), sandbox, { filename: f });
   }
   return {
     sandbox, ports, cancelled, erased, stored,
@@ -123,6 +132,35 @@ test("browser download is cancelled and handed to host with referer + cookies", 
   assert.equal(sent.headers.Referer, "https://site.test/watch");
   assert.equal(sent.headers.Cookie, "SID=s1; csrftoken=c1");
   assert.equal(sent.headers["User-Agent"], "Mozilla/5.0 MyDLMTest");
+});
+
+test("startup does not take over downloads before saved preferences load", async () => {
+  const env = loadBg({ delaySettings: 50, settings: { takeover: false } });
+  env.onCreated()({ id: 40, url: "https://cdn.test/movie.mp4", filename: "movie.mp4" });
+  assert.deepEqual(env.cancelled, []);
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  env.onCreated()({ id: 41, url: "https://cdn.test/movie.mp4", filename: "movie.mp4" });
+  await settle();
+  assert.deepEqual(env.cancelled, []);
+});
+
+test("storage errors disable takeover rather than cancel browser downloads", async () => {
+  const env = loadBg({ storageError: true, settings: { takeover: true } });
+  await settle();
+  env.onCreated()({ id: 44, url: "https://cdn.test/movie.mp4", filename: "movie.mp4" });
+  await settle();
+  assert.deepEqual(env.cancelled, []);
+});
+
+test("Firefox startup also waits for persisted takeover preferences", async () => {
+  const firefoxRoot = path.resolve(__dirname, "../../extension-firefox");
+  const env = loadBg({ delaySettings: 50, settings: { takeover: false } }, firefoxRoot);
+  env.onCreated()({ id: 42, url: "https://cdn.test/movie.mp4", filename: "movie.mp4" });
+  assert.deepEqual(env.cancelled, []);
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  env.onCreated()({ id: 43, url: "https://cdn.test/movie.mp4", filename: "movie.mp4" });
+  await settle();
+  assert.deepEqual(env.cancelled, []);
 });
 
 test("youtube referrer routes to add_youtube instead of generic", async () => {

@@ -128,7 +128,7 @@
       if (panel) { panel.remove(); panel = null; }
       setTimeout(function () { postToBridge(); render(); }, 600);
     }
-    if (location.href !== lastHref === false && !panel) render();
+    if (location.href === lastHref && !panel) render();
   }, 1000);
 
   injectBridge();

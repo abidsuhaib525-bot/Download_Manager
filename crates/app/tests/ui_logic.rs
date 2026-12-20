@@ -17,8 +17,10 @@ fn job(id: &str, name: &str, status: DownloadStatus, total: Option<u64>, done: u
         id: id.into(),
         url: format!("https://cdn.test/files/{name}"),
         destination: format!(r"C:\\Downloads\\{name}"),
+        auto_destination: false,
         status,
         total_bytes: total,
+        stream_bytes_done: 0,
         segments,
         etag: None,
         last_modified: None,
@@ -101,6 +103,17 @@ fn settings_roundtrip_sanitize_and_scheduler_window() {
     assert_eq!(loaded.speed_limit_kbps, Some(512));
     assert_eq!(loaded.language, "Roman Urdu");
     assert_eq!(loaded.download_dir, r"C:\\Videos");
+    let mut updated = loaded.clone();
+    updated.download_dir = r"D:\\Downloads".into();
+    settings::save_to(&path, &updated).unwrap();
+    assert_eq!(settings::load_from(&path).download_dir, r"D:\\Downloads");
+    let backup = path.with_extension("json.bak");
+    std::fs::rename(&path, &backup).unwrap();
+    assert_eq!(settings::load_from(&path).download_dir, r"D:\\Downloads");
+    std::fs::write(&path, "invalid settings").unwrap();
+    assert_eq!(settings::load_from(&path).download_dir, r"D:\\Downloads");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
 
     // Overnight window 22:00 -> 06:00.
     assert!(loaded.scheduler_active(23 * 60));
@@ -177,6 +190,16 @@ fn job_rows_filters_search_and_sort() {
     assert_eq!(by_status.first().unwrap().status, DownloadStatus::Downloading);
     assert_eq!(by_status.last().unwrap().status, DownloadStatus::Completed);
     assert_eq!(model::status_key(DownloadStatus::Muxing), "muxing");
+}
+
+#[test]
+fn unknown_size_stream_progress_appears_in_job_row() {
+    let db = mydlm_classify::FileTypeDb::builtin();
+    let mut stream = job("stream", "stream.bin", DownloadStatus::Downloading, None, 0);
+    stream.stream_bytes_done = 12_345;
+    let row = JobRow::from_job(&db, &stream);
+    assert_eq!(row.done, 12_345);
+    assert_eq!(row.total, None);
 }
 
 #[test]
